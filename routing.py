@@ -171,7 +171,7 @@ _INSTRUCTION = (
 )
 
 
-def _provider_tool(base_url, model, message, case):
+def _complete_json(base_url, model, instruction, request):
     endpoint = urlsplit(base_url)
     if not model or endpoint.scheme not in ("http", "https") or not endpoint.hostname:
         raise ValueError("Expected an HTTP(S) API base URL and a model")
@@ -185,10 +185,8 @@ def _provider_tool(base_url, model, message, case):
     body = {
         "model": model,
         "messages": [
-            {"role": "system", "content": _INSTRUCTION},
-            {"role": "user", "content": json.dumps(
-                {"message": message, "context": case}, ensure_ascii=False
-            )},
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": json.dumps(request, ensure_ascii=False)},
         ],
     }
     connection = (http.client.HTTPSConnection if endpoint.scheme == "https"
@@ -203,7 +201,11 @@ def _provider_tool(base_url, model, message, case):
                 raise ValueError("Unsuccessful completion")
             payload = json.loads(response.read(65536))
     content = payload["choices"][0]["message"]["content"]
-    tool = json.loads(content)["tool"]
+    return json.loads(content)
+
+
+def _provider_tool(base_url, model, message, case):
+    tool = _complete_json(base_url, model, _INSTRUCTION, {"message": message, "context": case})["tool"]
     if tool not in _EXAMPLES:
         raise ValueError("Unknown tool")
     if tool == "prepare_ticket" and not _draft_command(_normalize(message)):

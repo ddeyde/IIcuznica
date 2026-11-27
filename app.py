@@ -113,6 +113,9 @@ def main():
             with st.chat_message(event["kind"]):
                 st.markdown(item["text"])
                 show_sources(item.get("sources", []), event["id"])
+                if item.get("candidates"):
+                    st.caption("Похожие фрагменты для ручной проверки")
+                    show_sources(item["candidates"], f"candidate-{event['id']}")
     question = st.chat_input("Спросить о проверке, процедуре или нормативе")
     if question:
         with st.spinner("Проверяем по материалам двигателя…"):

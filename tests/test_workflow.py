@@ -116,3 +116,11 @@ def test_web_confirm_opens_real_ticket(tmp_path, gateway, monkeypatch):
     click("Создать заявку на дефектовку")
     click("Подтвердить и отправить в ТОиР")
     assert any("TKT-" in item.value for item in ui.success)
+
+
+def test_unconfirmed_excerpt_is_not_ticket_evidence(open_case):
+    agent = open_case("M333YK47", "S-0005")
+    agent.log("diagnosis", result={"status": "anomaly", "anomaly_type": "F08", "signal_quality": "good"})
+    agent.log("search", status="excerpt", sources=[{"doc":"sample.pdf", "page":1}])
+    agent.request_draft()
+    assert not latest(agent.history.events(agent.case), "draft")

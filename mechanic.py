@@ -6,6 +6,7 @@ import cases
 import kb
 import routing
 from gateway import GatewayError, build_ticket_payload
+from reader import select_quote
 
 
 def latest(events, kind):
@@ -75,14 +76,23 @@ class Mechanic:
     def lookup(self, query, display=True):
         start = perf_counter()
         answer = kb.answer(self.engine, query)
+        candidates = []
+        if display and answer.get("status") == "insufficient":
+            from evidence_search import suggestions
+            candidates = suggestions(self.engine, query)
+            selected = select_quote(self.engine, query, candidates)
+            if selected:
+                answer = selected
+                candidates = []
         self.log("search", query=query, sources=answer["sources"],
+                 status=answer.get("status"), candidates=candidates,
                  elapsed_ms=round((perf_counter()-start)*1000))
         if not answer["sources"] or answer.get("status") == "conflict":
             issue = {"engine": self.engine, "question": query, "sources": answer["sources"]}
             issue_id = self.log("support", **issue)
             answer = {**answer, "text": answer["text"] + f"\n\nВопрос зарегистрирован для разбора в журнале поддержки · № {issue_id}."}
         if display:
-            self.log("assistant", text=answer["text"], sources=answer["sources"])
+            self.log("assistant", text=answer["text"], sources=answer["sources"], candidates=candidates)
         return answer
 
     def chat(self, message):
@@ -115,7 +125,9 @@ class Mechanic:
             message = "Для этой проверки отправка уже зарегистрирована. Статус доступен в карточке заявки."
         else:
             card = cases.guidance(self.engine, result["anomaly_type"])
-            sources = (card or {}).get("sources") or latest(events, "search").get("sources", [])
+            search = latest(events, "search")
+            sources = (card or {}).get("sources") or (
+                search.get("sources", []) if search.get("status") == "answered" else [])
             if sources:
                 self.log("draft", sources=sources, operations=(card or {}).get("operations", []),
                          spare_parts=(card or {}).get("spare_parts", []),
