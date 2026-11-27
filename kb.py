@@ -7,6 +7,7 @@ Run python -m kb to prepare the local cache ahead of the first question.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -117,6 +118,12 @@ def _positioned_text(page, pymupdf):
     return "\n".join(lines)
 
 
+def _normalize_page(text):
+    text = text.translate(_GLYPHS)
+    text = re.sub(r"(?<=[а-яёА-ЯЁ])-\s*\n\s*(?=[а-яё])", "", text)
+    return "\n".join(" ".join(line.split()) for line in text.splitlines() if line.strip())
+
+
 def _extract(path):
     import pymupdf
 
@@ -137,10 +144,7 @@ def _extract(path):
                     for line in block.get("lines", ())
                 )
                 text = page.get_text(sort=not rotated)
-            text = text.translate(_GLYPHS)
-            text = re.sub(r"(?<=[а-яёА-ЯЁ])-\s*\n\s*(?=[а-яё])", "", text)
-            lines = [" ".join(line.split()) for line in text.splitlines() if line.strip()]
-            pages.append("\n".join(lines))
+            pages.append(_normalize_page(text))
     return pages
 
 
@@ -365,6 +369,71 @@ def _source(doc, page, quote, **extra):
 def _refuse(engine, reason):
     return {"engine_type": engine, "status": "insufficient", "sources": [],
             "text": "Недостаточно данных. " + reason + " Рекомендуется дефектовка."}
+
+
+# SHA-256 over the UTF-8 text of one complete, whitespace-normalized row.
+# The label of the next row delimits the evidence in the original PDF.
+_PLUG_GAPS = {
+    _409: (25, "АУ14ДВРМ", "0fea9d8ebf67ce9652c704fe9080612a71f62356fa0275893a8e24f496193bfd", "Электрооборудование"),
+    _523: (9, "А11Р", "2cd5fe215faa00eae9c8be0ff83278f263040b5e42379e8c08d5ae2061d8316c", "Сцепление"),
+}
+_PLUG_WORDS = set("свеча свечи свечей свечу свече свечах свечам свечной свечного".split())
+_GAP_WORDS = set("зазор зазора зазоре промежуток промежутка расстояние расстояния".split())
+_ELECTRODE_WORDS = set("межэлектродный межэлектродного межэлектродное электродов".split())
+_MM_WORDS = {"мм", "миллиметр", "миллиметра", "миллиметрах", "миллиметров"}
+_GAP_MODIFIERS = set("""
+какой какое какая какую каких каким каков какова каковы сколько должен должна должно быть нужен нужно
+на для у в по к подскажите подскажи скажите назовите укажите пожалуйста
+двигатель двигателя двигателе двигателю мотор моторе мотора мотору модель модели зажигания
+согласно эксплуатации
+номинальный допустимый рекомендуемый нормальный рабочий искровой норма норматив
+величина величину значение значений диапазон выставить выставлять установить составляет
+""".split())
+_GAP_REFERENCE = re.compile(
+    r"(?:(?:приведенн|указанн|данн|штатн)(?:ый|ая|ое|ые|ой|ого|ому|ую|ым|ом|ых|ыми|ою)"
+    r"|(?:приведен|указан)(?:а|о|ы)?|эт(?:от|а|о|и|ой|ого|ому|у|им|ом|их|ими|ою)"
+    r"|инструкци(?:я|ю|и|ей|ях|ям|ями|й)|руководств(?:о|а|е|у|ом))"
+)
+
+
+def _plug_gap(engine, doc, question):
+    q = _MODEL.sub(" ", question.lower().replace("ё", "е"))
+    q = re.sub(r"\bмежду\s+электродами\b", "межэлектродный", q)
+    words = set(re.findall(r"\w+|[^\w\s,.?!()«»]", q))
+    parts = {part.lower() for _, part, _, _ in _PLUG_GAPS.values()}
+    if not words & (_PLUG_WORDS | parts | _ELECTRODE_WORDS):
+        return None
+    if not (words & _GAP_WORDS or (words & _ELECTRODE_WORDS and words & _MM_WORDS)):
+        return None
+    if re.match(r"\s*(?:почему\b|чем (?:опас|гроз))", q):
+        return None
+    if not words & (_PLUG_WORDS | parts):
+        return _refuse(engine, "Уточните, о зазоре электродов какой детали идёт речь.")
+
+    sheet, part, row_hash, next_label = _PLUG_GAPS[doc]
+    # Keep every residual word, including negation, operating conditions,
+    # numbers and part codes. The generic search drops some of these.
+    allowed = _PLUG_WORDS | _GAP_WORDS | _ELECTRODE_WORDS | _MM_WORDS | _GAP_MODIFIERS
+    method = re.match(r"\s*(?:как|чем)\s+(?:проверить|измерить|отрегулировать)\b", q)
+    if method:
+        words -= set(method[0].split())
+    if any(not _GAP_REFERENCE.fullmatch(w) for w in words - allowed - {part.lower()}):
+        return _refuse(engine, "Тип свечи или условия вопроса не подтверждены строкой характеристики.")
+    if words & {"расстояние", "расстояния"} and not words & _ELECTRODE_WORDS:
+        return _refuse(engine, "Уточните, между какими деталями измеряется расстояние.")
+    if method:
+        return None  # Use the existing procedure search for the verified scope.
+
+    import pymupdf
+
+    with pymupdf.open(_MANUALS / doc) as pdf:
+        page = _normalize_page(pdf[sheet - 1].get_text(sort=True)) if sheet <= len(pdf) else ""
+    row = re.search(rf"^Свечи зажигания\b.*?(?=\n{next_label}\b)", page, re.M | re.S)
+    quote = _flat(row[0]) if row else ""
+    if hashlib.sha256(quote.encode("utf-8")).hexdigest() != row_hash:
+        return _refuse(engine, "На указанном листе не подтверждена строка характеристики свечи.")
+    return {"engine_type": engine, "status": "answered", "text": f"{quote} [1]",
+            "sources": [_source(doc, sheet, quote)]}
 
 
 # Each excerpt is located on the current sheet at runtime. A changed edition
@@ -714,6 +783,11 @@ def answer(engine_type: str, question: str) -> dict:
         return _refuse(engine, "Модель в вопросе отличается от модели в карточке ТС.")
     question = fields[0]
     try:
+        doc = _MODELS[engine][0]
+        if doc in _PLUG_GAPS:
+            result = _plug_gap(engine, doc, question)
+            if result is not None:
+                return result
         docs = {doc: _load(doc) for doc in _MODELS[engine]}
     except (OSError, ImportError, RuntimeError, ValueError):
         return _refuse(engine, "Не удалось прочитать комплект руководств для выбранного двигателя.")
