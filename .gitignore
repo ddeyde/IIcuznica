@@ -1,0 +1,7 @@
+.venv/
+.runtime/
+007_хакатон_ИИ/
+.env
+__pycache__/
+.pytest_cache/
+*.pyc
