@@ -44,7 +44,7 @@ def main():
             else:
                 raise RuntimeError(f"Сервис {name} не готов по адресу {base}.")
         web = subprocess.Popen([sys.executable, "-m", "streamlit", "run", "app.py",
-                                "--server.address=127.0.0.1", "--server.headless=true",
+                                "--server.address=" + os.environ.get("WEB_BIND_ADDRESS", "127.0.0.1"), "--server.headless=true",
                                 "--browser.gatherUsageStats=false", *sys.argv[1:]], cwd=ROOT)
         processes.append(web)
         return web.wait()

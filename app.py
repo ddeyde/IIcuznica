@@ -1,4 +1,6 @@
 import json
+import hmac
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -88,6 +90,16 @@ def show_ticket(agent, events):
 
 def main():
     st.title("Цифровой механик")
+    password = os.getenv("DEMO_PASSWORD")
+    if password and not st.session_state.get("authenticated"):
+        with st.form("judge-login"):
+            supplied = st.text_input("Пароль стенда", type="password")
+            if st.form_submit_button("Войти"):
+                if hmac.compare_digest(supplied.encode(), password.encode()):
+                    st.session_state.authenticated = True
+                    st.rerun()
+                st.error("Проверьте пароль стенда.")
+        return
     cars = {v["vehicle_id"]: v for v in fleet()}
     col1, col2 = st.columns(2)
     vehicle_id = col1.selectbox("Транспортное средство", list(cars),
